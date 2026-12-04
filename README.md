@@ -1,36 +1,63 @@
-# OBS Studio: one-command creator studio for macOS
+# OBS Studio for coaches and consultants
 
-Sets up OBS Studio to record a horizontal (16:9) and a vertical (9:16) video at the same time, with screen sharing, drawing tools and hotkey pickers.
+A studio recording setup for OBS that installs and configures itself, plus a Claude project that can run it for you.
+
+## Who this is for
+
+Coaches, consultants, anybody who teaches on camera and wants studio-quality recordings.
+
+- You want a talking-head video and a screen-share video.
+- You want them in widescreen for YouTube and courses, and vertical for Reels, Shorts and TikTok.
+- You'd like to record once and get both.
+
+OBS can do all of that. It's free, and it's really powerful. It's also complicated. Plugins, canvases, scenes, encoders, permissions. Most people quit before they get a clean recording.
+
+So the idea here is simple. You don't configure OBS. You run one command, it builds the studio, and from then on Claude can make changes for you in plain English.
+
+## What you get
+
+- **Two videos from one recording.** A 16:9 file and a 9:16 file, recorded at the same time, every time.
+- **Two scenes, each with a vertical twin.**
+  - *Talking Head* is just you, full frame.
+  - *Screen Share* is your screen with you in the corner. In the vertical version you're on top and your screen is below.
+  - Switch scenes and both videos switch together.
+- **Pick a monitor with a hotkey.** Got two or three screens? Press **Control-Option-S**, pick one, and that's the screen you're sharing.
+- **Draw on your screen with a hotkey.** Press **Control-Option-D** and a ring of tools pops up: pen, highlighter, line, box, circle. Your marks show up in both videos.
+- **Background blur**, installed and ready, switched off by default. More on that in the guide.
+- **Recording settings that hold up on a laptop.** 30 fps, Apple's hardware encoder, and a recording format that survives a crash.
+- **A Claude project.** Open this folder in Claude Code and just ask: "switch to screen share," "start recording," "move my camera to the left corner," "why is my video choppy?" Claude can see the canvas and fix it.
+
+## Get started
+
+You need a Mac, an admin account, and about 10 minutes.
 
 ```bash
-./setup_studio.sh
+git clone https://github.com/gthardy/OBS-Studio.git
+cd OBS-Studio
+bash setup_studio.sh
 ```
 
-On a Mac, this installs and configures:
+That installs OBS, the plugins and the hotkeys, and builds the whole studio. Click **Allow** when your Mac asks about the camera, microphone and screen recording.
 
-- **OBS Studio 33.0.3** with its WebSocket server on (password-protected).
-- **Plugins:** [Aitum Vertical](https://github.com/Aitum/obs-vertical-canvas) (the second 9:16 canvas), [Draw](https://github.com/exeldro/obs-draw) (drawing on screen) and [Background Removal](https://github.com/royshil/obs-backgroundremoval) (background blur, installed switched off).
-- **Scenes:**
-  - *Talking Head* and *Screen Share*, each linked to a vertical twin.
-  - In the vertical screen scene, the camera is on top and the screen below.
-  - A drawing layer sits over the screen in both videos.
-- **Recording:** 30 fps, Apple hardware H.264, crash-safe Hybrid MP4. Both videos start together and are saved to `~/Movies/OBS/Horizontal` and `~/Movies/OBS/Vertical`.
-- **[Hammerspoon](https://www.hammerspoon.org) hotkeys:**
-  - **Control-Option-S** brings up a ring of your monitors. Pick one to share it.
-  - **Control-Option-D** brings up a ring of drawing tools. Picking one opens the Draw panel; you draw inside that panel. 7 clears and closes it.
+👉 **[GETTING-STARTED.md](GETTING-STARTED.md)** walks through every step: install, first launch, recording, the hotkeys, using it with Claude, and what to do when something looks off.
 
-Every download is pinned to an exact version and checked against its SHA-256 before installing. Re-running the script is safe. The only clicks needed are the macOS camera, microphone and screen-recording prompts the first time OBS opens.
-
-## Files
+## What's in here
 
 | File | What it does |
 |---|---|
-| `setup_studio.sh` | Installer: OBS, WebSocket, plugins, Hammerspoon, then runs the builder |
-| `build_studio.py` | Builds scenes, layouts and recording settings over the WebSocket (`build`), then links the scenes with OBS closed (`finalize`) |
-| `hammerspoon/obs_tool_picker.lua` | The two hotkey rings |
-| `.mcp.json` | Registers [obs-mcp](https://github.com/royshil/obs-mcp) so Claude Code can control OBS |
-| `CLAUDE.md` | Notes for Claude Code: the OBS WebSocket API, gotchas, conventions |
+| `setup_studio.sh` | The one command. Installs everything, then builds the studio. Safe to run again. |
+| `build_studio.py` | Builds the scenes, layouts and recording settings. The setup script runs it for you. |
+| `hammerspoon/obs_tool_picker.lua` | The two hotkey rings (monitor picker and drawing tools). |
+| `CLAUDE.md` | What Claude knows about OBS and how it's allowed to work here. |
+| `.mcp.json` | Connects Claude Code to OBS. |
 
-## Secrets
+## Built on
 
-The OBS WebSocket password is never stored in this repo. The setup script keeps it in OBS's own config and exports `OBS_WEBSOCKET_PASSWORD` in `~/.zshrc`. Machine-specific notes go in `CLAUDE.local.md`, which is gitignored.
+- [OBS Studio](https://obsproject.com)
+- [Aitum Vertical](https://github.com/Aitum/obs-vertical-canvas) for the 9:16 canvas
+- [Draw](https://github.com/exeldro/obs-draw) for drawing on screen
+- [Background Removal](https://github.com/royshil/obs-backgroundremoval) for blur
+- [Hammerspoon](https://www.hammerspoon.org) for the hotkeys
+- [obs-mcp](https://github.com/royshil/obs-mcp) so Claude can talk to OBS
+
+Every download is pinned to an exact version and checked against its checksum before it's installed. Your OBS password never goes in this repo.
