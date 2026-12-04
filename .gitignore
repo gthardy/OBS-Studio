@@ -1,0 +1,15 @@
+# Machine-specific notes and local Claude settings
+CLAUDE.local.md
+.claude/settings.local.json
+
+# OBS config backups: they contain device and display IDs
+backups/
+*.backup*.json
+
+# Secrets
+.env
+.env.*
+
+# Junk
+__pycache__/
+.DS_Store
