@@ -230,6 +230,16 @@ def finalize():
     v = c["canvas"][0]
     v.update(recording_match_main=True, backtrack=False, record_path=str(REC_DIR / "Vertical"))
     cf.write_text(json.dumps(c))
+    # No silent OBS updates: OBS 34 drops the per-user plugin folder these plugins live in.
+    g = OBS_DIR / "global.ini"
+    t = g.read_text() if g.exists() else ""
+    if "EnableAutoUpdates=" in t:
+        t = t.replace("EnableAutoUpdates=true", "EnableAutoUpdates=false")
+    elif "[General]\n" in t:
+        t = t.replace("[General]\n", "[General]\nEnableAutoUpdates=false\n", 1)
+    else:
+        t = "[General]\nEnableAutoUpdates=false\n\n" + t
+    g.write_text(t)
     print(f"finalize: ok ({sc.name})")
 
 
