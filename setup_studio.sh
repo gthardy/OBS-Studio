@@ -1,5 +1,6 @@
 #!/bin/bash
 # One-command OBS studio setup for macOS: horizontal 16:9 + vertical 9:16, recorded together.
+# On Windows, run setup.cmd instead (or this script from Git Bash: it hands off to setup_studio.ps1).
 #
 #   ./setup_studio.sh
 #
@@ -16,6 +17,12 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
+case "$(uname -s)" in
+  Darwin) ;;
+  MINGW*|MSYS*|CYGWIN*)  # Git Bash on Windows: the Windows setup lives in PowerShell
+    exec powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$HERE/setup_studio.ps1")" ;;
+  *) printf '\n\033[31mERROR: This setup supports macOS and Windows only. On Windows, run setup.cmd.\033[0m\n' >&2; exit 1 ;;
+esac
 OBS_VERSION="33.0.3"
 OBS_SHA_APPLE="92212873b6f84c54285203cac3f846590ac00dfad76b312cf266100ff5edf0c8"
 OBS_SHA_INTEL="45269723d1265563524cb3d635fe090a0b0e1104e3a2eb02ee5355bd16742903"
@@ -50,8 +57,6 @@ start_obs() {
   for _ in $(seq 1 120); do nc -z localhost 4455 2>/dev/null && { sleep 3; return 0; }; sleep 1; done
   die "OBS didn't open its WebSocket. If macOS is asking for permissions, click Allow and re-run."
 }
-
-[ "$(uname)" = "Darwin" ] || die "This script is for macOS."
 
 # 1. OBS --------------------------------------------------------------------
 if [ -d /Applications/OBS.app ]; then

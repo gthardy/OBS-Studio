@@ -1,23 +1,41 @@
-"""Build the dual-canvas studio (16:9 + 9:16) in OBS. Called by setup_studio.sh.
+"""Build the dual-canvas studio (16:9 + 9:16) in OBS. Called by setup_studio.sh (macOS) and setup_studio.ps1 (Windows).
 
   python build_studio.py build      # OBS running: sources, scenes, layouts, recording settings
   python build_studio.py finalize   # OBS closed:  link scenes, vertical-plugin recording settings
 
 Safe to re-run: existing sources/scenes are reused, layouts are re-applied.
-Env: OBS_WEBSOCKET_PASSWORD (required), OBS_CAMERA (optional camera-name substring).
+Env: OBS_WEBSOCKET_PASSWORD (required), OBS_CAMERA (optional camera-name substring),
+     OBS_ENCODER (optional, Windows: x264, nvenc, amd or qsv; default picks from the GPU).
 """
 import configparser
 import ctypes
 import ctypes.util
 import json
 import os
+import re
 import subprocess
 import sys
 import time
 from pathlib import Path
 
-OBS_DIR = Path.home() / "Library/Application Support/obs-studio"
-REC_DIR = Path.home() / "Movies/OBS"
+IS_WIN = sys.platform == "win32"
+
+
+def videos_dir():
+    """The Windows Videos folder, wherever it lives (OneDrive often moves it)."""
+    buf = ctypes.create_unicode_buffer(260)
+    ctypes.windll.shell32.SHGetFolderPathW(None, 0x000E, None, 0, buf)  # CSIDL_MYVIDEO
+    return Path(buf.value or Path.home() / "Videos")
+
+
+if IS_WIN:
+    OBS_DIR = Path(os.environ["APPDATA"]) / "obs-studio"
+    REC_DIR = videos_dir() / "OBS"
+else:
+    OBS_DIR = Path.home() / "Library/Application Support/obs-studio"
+    REC_DIR = Path.home() / "Movies/OBS"
+CAMERA_KINDS = ("dshow_input",) if IS_WIN else ("macos-avcapture", "av_capture_input")
+MIC_KIND = "wasapi_input_capture" if IS_WIN else "coreaudio_input_capture"
 FPS = 30  # two 60 fps canvases dropped 35-48% of frames on an M3 Air; 30 drops none
 V_TH, V_SS = "Talking Head (Vertical)", "Screen Share (Vertical)"
 LINKS = {"Talking Head": V_TH, "Screen Share": V_SS}
@@ -64,6 +82,62 @@ def pick_camera():
     return cam["spcamera_unique-id"], cam["_name"]
 
 
+# ---------- Windows discovery. Here OBS lists the devices itself (the screen_capture crash above is macOS-only).
+
+def list_items(req, source, prop):
+    return req("GetInputPropertiesListPropertyItems", {"inputName": source, "propertyName": prop})["propertyItems"]
+
+
+def pick_camera_windows(req):
+    """Point Webcam (dshow_input) at the best camera, unless it already has one."""
+    if req("GetInputSettings", {"inputName": "Webcam"})["inputSettings"].get("video_device_id"):
+        return
+    # OBS's own virtual camera shows up as a camera on Windows; picking it would loop OBS into itself.
+    cams = [i for i in list_items(req, "Webcam", "video_device_id")
+            if i["itemValue"] and "obs virtual camera" not in i["itemName"].lower()]
+    if not cams:
+        # Keep building: the screen-share scenes work without a camera, and a re-run fills Webcam in.
+        print("WARNING: no camera found. Webcam is empty for now: plug one in and run the setup again.")
+        return
+    want = os.environ.get("OBS_CAMERA", "").lower()
+    # Prefer OBS_CAMERA, then a plugged-in camera, then the laptop's built-in one, then virtual cameras.
+    rank = lambda i: (0 if want and want in i["itemName"].lower() else
+                      3 if "virtual" in i["itemName"].lower() else
+                      2 if re.search(r"integrated|built-in|internal", i["itemName"], re.I) else 1)
+    cam = min(cams, key=rank)
+    print(f"camera: {cam['itemName']}")
+    req("SetInputSettings", {"inputName": "Webcam", "inputSettings": {"video_device_id": cam["itemValue"]}})
+
+
+MONITOR = re.compile(r"(\d+)x(\d+) @ (-?\d+),(-?\d+)(?![\d,])")  # OBS's "<name>: WxH @ X,Y" label
+
+
+def desktop_windows(req, created):
+    """Pixel size of the monitor Desktop shows. A new Desktop gets the main monitor (the one at 0,0)."""
+    items = [(i, MONITOR.search(i["itemName"])) for i in list_items(req, "Desktop", "monitor_id")]
+    items = [(i, m) for i, m in items if m]
+    if not items:
+        sys.exit("OBS doesn't list any monitors for screen capture.")
+    current = req("GetInputSettings", {"inputName": "Desktop"})["inputSettings"].get("monitor_id")
+    item, m = next(((i, m) for i, m in items if not created and i["itemValue"] == current),
+                   next(((i, m) for i, m in items if m.group(3, 4) == ("0", "0")), items[0]))
+    if item["itemValue"] != current:
+        req("SetInputSettings", {"inputName": "Desktop", "inputSettings": {"monitor_id": item["itemValue"]}})
+    return int(m.group(1)), int(m.group(2))
+
+
+def encoder_windows():
+    """Simple-mode encoder for this PC's GPU. OBS has no fallback: an encoder the GPU lacks fails at Start Recording."""
+    if os.environ.get("OBS_ENCODER"):
+        return os.environ["OBS_ENCODER"]
+    gpus = subprocess.run(["powershell", "-NoProfile", "-Command", "(Get-CimInstance Win32_VideoController).Name"],
+                          capture_output=True, text=True).stdout.lower()
+    for key, enc in (("nvidia", "nvenc"), ("radeon", "amd"), ("amd", "amd"), ("intel", "qsv")):
+        if key in gpus:
+            return enc
+    return "x264"
+
+
 # ---------- live build
 
 def build():
@@ -81,15 +155,20 @@ def build():
     inputs = lambda: {i["inputName"]: i for i in req("GetInputList")["inputs"]}
 
     # Webcam: reuse/rename an existing camera input, else create one.
-    cams = [n for n, i in inputs().items() if i["inputKind"].startswith(("macos-avcapture", "av_capture_input"))]
+    cams = [n for n, i in inputs().items() if i["inputKind"].startswith(CAMERA_KINDS)]
     if "Webcam" not in cams:
         if cams:
             req("SetInputName", {"inputName": cams[0], "newInputName": "Webcam"})
+        elif IS_WIN:  # the device list comes from the input itself, so create it first, then choose
+            req("CreateInput", {"sceneName": first_main_scene(req), "inputName": "Webcam",
+                                "inputKind": "dshow_input", "inputSettings": {}})
         else:
             uid, name = pick_camera()
             print(f"camera: {name}")
             req("CreateInput", {"sceneName": first_main_scene(req), "inputName": "Webcam",
                                 "inputKind": "macos-avcapture", "inputSettings": {"device": uid, "device_name": name}})
+    if IS_WIN:
+        pick_camera_windows(req)
 
     # Microphone: the global mic (Settings > Audio) records in every scene; else create one.
     mic1 = req("GetSpecialInputs").get("mic1")
@@ -98,7 +177,7 @@ def build():
             req("SetInputName", {"inputName": mic1, "newInputName": "Microphone"})
         else:
             req("CreateInput", {"sceneName": first_main_scene(req), "inputName": "Microphone",
-                                "inputKind": "coreaudio_input_capture", "inputSettings": {"device_id": "default"}})
+                                "inputKind": MIC_KIND, "inputSettings": {"device_id": "default"}})
 
     # Main scenes.
     main_scenes = lambda: [s["sceneName"] for s in req("GetSceneList")["scenes"]]
@@ -109,16 +188,30 @@ def build():
             req("CreateScene", {"sceneName": "Talking Head"})
     if "Screen Share" not in main_scenes():
         req("CreateScene", {"sceneName": "Screen Share"})
-    disp_uuid, disp_w, disp_h = main_display()
-    if "Desktop" not in inputs():
-        req("CreateInput", {"sceneName": "Screen Share", "inputName": "Desktop", "inputKind": "screen_capture",
-                            "inputSettings": {"type": 0, "show_cursor": True, "display_uuid": disp_uuid}})
+    if IS_WIN:
+        # Windows screen capture has no system audio; OBS's global "Desktop Audio" records it instead.
+        created = "Desktop" not in inputs()
+        if created:
+            req("CreateInput", {"sceneName": "Screen Share", "inputName": "Desktop", "inputKind": "monitor_capture",
+                                "inputSettings": {"capture_cursor": True}})
+        disp_w, disp_h = desktop_windows(req, created)
+        # A fresh OBS skips its global Desktop Audio when it found no speakers (e.g. over Remote Desktop).
+        if not req("GetSpecialInputs").get("desktop1") and "Desktop Audio" not in inputs():
+            req("CreateInput", {"sceneName": "Screen Share", "inputName": "Desktop Audio",
+                                "inputKind": "wasapi_output_capture", "inputSettings": {"device_id": "default"}})
+    else:
+        disp_uuid, disp_w, disp_h = main_display()
+        if "Desktop" not in inputs():
+            req("CreateInput", {"sceneName": "Screen Share", "inputName": "Desktop", "inputKind": "screen_capture",
+                                "inputSettings": {"type": 0, "show_cursor": True, "display_uuid": disp_uuid}})
     # Drawing layer (Draw plugin) sits on Desktop in both screen scenes; sized to the screen's pixels so marks line up.
     kinds = req("GetInputKindList")["inputKinds"]
     has_draw = "draw_source" in kinds
     if has_draw and "Screen Draw" not in inputs():
         req("CreateInput", {"sceneName": "Screen Share", "inputName": "Screen Draw", "inputKind": "draw_source",
                             "inputSettings": {"width": disp_w, "height": disp_h}})
+    elif has_draw and IS_WIN:  # re-run: keep the layer the size of the monitor Desktop shows (disp_* follows it here)
+        req("SetInputSettings", {"inputName": "Screen Draw", "inputSettings": {"width": disp_w, "height": disp_h}})
 
     # Vertical scenes.
     v_scenes = lambda: [s["sceneName"] for s in req("GetSceneList", {"canvasUuid": V})["scenes"]]
@@ -178,6 +271,9 @@ def build():
     # A mic that isn't OBS's global mic only records in scenes that contain it.
     if req("GetSpecialInputs").get("mic1") != "Microphone":
         item("Screen Share", "Microphone")
+    # Same for a Desktop Audio this build created (Windows): it lives in Screen Share, so add it to Talking Head.
+    if "Desktop Audio" in uuid and req("GetSpecialInputs").get("desktop1") != "Desktop Audio":
+        item("Talking Head", "Desktop Audio")
 
     # Background blur (Background Removal plugin): installed but OFF. It dropped 6-10% of frames on an M3 Air.
     filters = req("GetSourceFilterKindList")["sourceFilterKinds"]
@@ -185,7 +281,9 @@ def build():
             f["filterName"] == "Background Blur" for f in req("GetSourceFilterList", {"sourceName": "Webcam"})["filters"]):
         req("CreateSourceFilter", {"sourceName": "Webcam", "filterName": "Background Blur", "filterKind": "background_removal",
                                    "filterSettings": {"advanced": True, "blur_background": 8, "mask_expansion": 20,
-                                                      "mask_every_x_frames": 3, "useGPU": "coreml"}})
+                                                      "mask_every_x_frames": 3,
+                                                      # 1.4.1 has no DirectML; CUDA needs NVIDIA's toolkit installed.
+                                                      "useGPU": "cpu" if IS_WIN else "coreml"}})
         req("SetSourceFilterEnabled", {"sourceName": "Webcam", "filterName": "Background Blur", "filterEnabled": False})
 
     # Lock every layer so clicking in OBS's preview can't drag the layout around.
@@ -194,13 +292,15 @@ def build():
         for it in req("GetSceneItemList", q)["sceneItems"]:
             req("SetSceneItemLocked", {**q, "sceneItemId": it["sceneItemId"], "sceneItemLocked": True})
 
-    # Recording: Simple mode, Apple hardware H.264, crash-safe Hybrid MP4.
+    # Recording: Simple mode, hardware H.264 (Apple's on a Mac, the GPU's on Windows), crash-safe Hybrid MP4.
+    encoder = encoder_windows() if IS_WIN else "apple_h264"
+    print(f"encoder: {encoder}")
     (REC_DIR / "Horizontal").mkdir(parents=True, exist_ok=True)
     (REC_DIR / "Vertical").mkdir(parents=True, exist_ok=True)
     for cat, name, val in [("Output", "Mode", "Simple"),
                            ("SimpleOutput", "FilePath", str(REC_DIR / "Horizontal")),
                            ("SimpleOutput", "RecFormat2", "hybrid_mp4"),
-                           ("SimpleOutput", "RecEncoder", "apple_h264"),
+                           ("SimpleOutput", "RecEncoder", encoder),
                            ("SimpleOutput", "RecQuality", "Small")]:
         req("SetProfileParameter", {"parameterCategory": cat, "parameterName": name, "parameterValue": val})
 
@@ -215,31 +315,35 @@ def first_main_scene(req):
 # ---------- offline finalize (OBS must be closed: it rewrites these files on exit)
 
 def finalize():
+    # OBS's files are UTF-8 (sometimes with a BOM); Python on Windows would otherwise use the local code page.
+    read = lambda p: p.read_text(encoding="utf-8-sig")
+    write = lambda p, t: p.write_text(t, encoding="utf-8")
     ini = configparser.ConfigParser(strict=False, interpolation=None)
-    ini.read(OBS_DIR / "user.ini")
+    ini.read(OBS_DIR / "user.ini", encoding="utf-8-sig")
     coll = ini.get("Basic", "SceneCollectionFile", fallback="Untitled.json")
     sc = OBS_DIR / "basic/scenes" / (coll if coll.endswith(".json") else f"{coll}.json")
-    d = json.loads(sc.read_text())
+    d = json.loads(read(sc))
     for s in d["sources"]:  # Aitum Vertical stores scene links in the main scene's settings
         if s["id"] == "scene" and s["name"] in LINKS:
             s.setdefault("settings", {})["canvas"] = [{"width": 1080, "height": 1920, "scene": LINKS[s["name"]]}]
-    sc.write_text(json.dumps(d, indent=4))
+    write(sc, json.dumps(d, indent=4))
 
     cf = OBS_DIR / "plugin_config/vertical-canvas/config.json"
-    c = json.loads(cf.read_text())
+    c = json.loads(read(cf))
     v = c["canvas"][0]
     v.update(recording_match_main=True, backtrack=False, record_path=str(REC_DIR / "Vertical"))
-    cf.write_text(json.dumps(c))
-    # No silent OBS updates: OBS 34 drops the per-user plugin folder these plugins live in.
+    write(cf, json.dumps(c))
+    # No silent OBS updates: on macOS OBS 34 drops the per-user plugin folder these plugins live in,
+    # and on both platforms a new OBS can break the pinned plugins.
     g = OBS_DIR / "global.ini"
-    t = g.read_text() if g.exists() else ""
+    t = read(g) if g.exists() else ""
     if "EnableAutoUpdates=" in t:
         t = t.replace("EnableAutoUpdates=true", "EnableAutoUpdates=false")
     elif "[General]\n" in t:
         t = t.replace("[General]\n", "[General]\nEnableAutoUpdates=false\n", 1)
     else:
         t = "[General]\nEnableAutoUpdates=false\n\n" + t
-    g.write_text(t)
+    write(g, t)
     print(f"finalize: ok ({sc.name})")
 
 

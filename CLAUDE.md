@@ -1,6 +1,6 @@
 # OBS Studio — Control, Automation & Customization
 
-Project for driving a local OBS Studio install (macOS) from Claude: a one-command dual-canvas (16:9 + 9:16) studio setup, scene control, recording automation, scripts and plugins.
+Project for driving a local OBS Studio install (macOS or Windows) from Claude: a one-command dual-canvas (16:9 + 9:16) studio setup, scene control, recording automation, scripts and plugins.
 Machine-specific details (devices, display IDs, measured performance) go in `CLAUDE.local.md`, which is gitignored. Never put them in this file.
 Source: https://obsproject.com · Docs: https://docs.obsproject.com · Repo: https://github.com/obsproject/obs-studio
 
@@ -18,9 +18,24 @@ Source: https://obsproject.com · Docs: https://docs.obsproject.com · Repo: htt
 | Third-party plugins | `~/Library/Application Support/obs-studio/plugins/<name>.plugin` |
 | Bundled example scripts | `/Applications/OBS.app/Contents/PlugIns/frontend-tools.plugin/Contents/Resources/scripts/` |
 
-**Rule:** OBS rewrites its JSON/INI files on exit. Never hand-edit the scene, profile or websocket config while OBS is running. Change them live through the WebSocket API, or quit OBS first (`osascript -e 'quit app "OBS"'`).
+## OBS on Windows: where things live
 
-## The studio build (`setup_studio.sh` + `build_studio.py`)
+| Item | Value |
+|---|---|
+| App | `C:\Program Files\obs-studio\bin\64bit\obs64.exe` (the install folder is in `HKLM:\SOFTWARE\OBS Studio`; setup pins **v33.0.3**). Start it from its own folder (`Start-Process ... -WorkingDirectory <bin\64bit>`) or it can't find its files. |
+| Config root | `%APPDATA%\obs-studio\`: same layout as macOS (`basic\scenes`, `basic\profiles`, `global.ini`, `user.ini`, `plugin_config`, `logs`, `crashes`) |
+| Third-party plugins | `C:\ProgramData\obs-studio\plugins\<name>\bin\64bit\<name>.dll` + `<name>\data\`. Users can write there without admin. The plugins' `windows-programdata.zip` assets use exactly this layout. |
+| Sources | Camera `dshow_input` (`video_device_id`), screen `monitor_capture` (`monitor_id`), mic `wasapi_input_capture`. System audio is OBS's global **Desktop Audio**, not the screen source. |
+| Encoders (Simple mode `RecEncoder`) | `nvenc`, `amd`, `qsv`, `x264`. OBS has **no fallback**: an encoder the GPU lacks fails at Start Recording. `build_studio.py` picks one from the GPU name; `OBS_ENCODER` overrides. |
+| Recordings | The Windows Videos folder (`[Environment]::GetFolderPath('MyVideos')`, often moved by OneDrive) `\OBS\Horizontal` and `\OBS\Vertical` |
+| Password env var | User environment variable `OBS_WEBSOCKET_PASSWORD` (set by setup; new terminals see it) |
+
+Quit gracefully: `(Get-Process obs64).CloseMainWindow()`. Never `Stop-Process`: a kill skips the save and triggers OBS's safe-mode prompt on the next start. Running check: `Get-Process obs64`. Port check: `Test-NetConnection localhost -Port 4455`.
+
+**Rule:** OBS rewrites its JSON/INI files on exit. Never hand-edit the scene, profile or websocket config while OBS is running. Change them live through the WebSocket API, or quit OBS first (`osascript -e 'quit app "OBS"'` on macOS, `CloseMainWindow()` on Windows).
+
+## The studio build (`setup_studio.sh` / `setup_studio.ps1` + `build_studio.py`)
+**Windows:** `setup.cmd` runs `setup_studio.ps1` (Windows PowerShell 5.1: keep it ASCII-only, since 5.1 misreads BOM-less UTF-8). It follows the same six steps as the Mac script. Differences: OBS comes from the NSIS installer run with `/S` (one UAC prompt). The plugins are the `windows-programdata.zip` / `windows-x64.zip` assets, unpacked into ProgramData. AutoHotkey v2 (portable zip, in `%LOCALAPPDATA%\OBS-Studio-Pickers\AutoHotkey`) replaces Hammerspoon. `setup_studio.sh` run from Git Bash hands off to the `.ps1`, and the `.ps1` run by PowerShell 7 on a Mac hands off to the `.sh`. `build_studio.py` branches on `IS_WIN`. Everything below is shared unless it names a platform. Windows assets are pinned by the SHA-256 digests GitHub publishes for each release asset. The Windows path has not yet had an end-to-end run on a fresh PC.
 **Reproduce on any Mac:** `./setup_studio.sh`. It installs OBS, turns on the WebSocket, installs the 3 plugins and Hammerspoon with the pickers (all checksum-pinned), then builds everything below. It's safe to re-run. It was tested end to end on a fresh config, with recording verified in both files with audio. Changes to the live setup belong in `build_studio.py` / `setup_studio.sh` too.
 - **Plugin:** Aitum Vertical 1.6.8 at `~/Library/Application Support/obs-studio/plugins/vertical-canvas.plugin`. Settings live in `plugin_config/vertical-canvas/config.json`.
 - **Canvases:** Main 1920×1080 and "Aitum Vertical" 1080×1920. Both run at **30 fps**; the vertical canvas follows the main fps.
@@ -40,7 +55,8 @@ Source: https://obsproject.com · Docs: https://docs.obsproject.com · Repo: htt
 - **OBS auto-update is off** (`global.ini` `[General] EnableAutoUpdates=false`, set by finalize). OBS 34 drops the legacy per-user plugin folder, so upgrade deliberately: move the plugins to the new location and re-test first.
 - **Locked layout:** every scene item is locked, so clicks in the preview can't drag things. Set transforms through the API; that still works on locked items.
 - **Pickers (Hammerspoon, `hammerspoon/obs_tool_picker.lua`, loaded from `~/.hammerspoon/init.lua`):** ⌃⌥D = draw-tool ring, ⌃⌥S = monitor ring (sets `Desktop` display, resizes `Screen Draw` to match, switches to Screen Share). Setup copies the script to `~/.hammerspoon/` and appends a `dofile` to `init.lua`; it doesn't need Accessibility. Keep `hs.ipc` **off** in init.lua: a crashed `hs` CLI client crashed Hammerspoon (CFMessagePort in the hotkey callback). To test, temporarily add `require("hs.ipc")`, run `hs -c 'obsPicker.share(1)'`, drive real hotkeys with `hs.timer.doAfter` + `hs.eventtap.keyStroke`, then remove it again. hs.websocket must send text frames (`ws:send(msg, false)`): OBS drops binary frames. Preload hs modules at file top: lazy-loading `hs.hash` inside the socket callback broke the first handshake. The picker reconnects by itself after an OBS restart.
-- **Background blur:** Background Removal 1.4.1 (`plugins/obs-backgroundremoval.plugin`). 1.5.0 is a broken pre-release: its model won't load. The filter "Background Blur" on `Webcam` is created **disabled**: even every 3rd frame on CoreML it dropped 6–10% of frames while recording on an M3 MacBook Air. It is person/not-person only, with no depth. Use macOS Portrait mode (Control Center → Video Effects) instead.
+- **Pickers on Windows (`windows/obs_picker.ahk` + `windows/obs_picker.py`):** Ctrl+Alt+D and Ctrl+Alt+S show a numbered popup menu at the mouse (not a ring), plus big numbers on each monitor. Each pick runs `uv run --with obsws-python python obs_picker.py tool|share N` hidden (about 1 s). The password comes from OBS's websocket config. Setup copies both files to `%LOCALAPPDATA%\OBS-Studio-Pickers`, writes uv's path to `obs_picker.ini` (UTF-16), and adds `OBS Pickers.lnk` to the Startup folder. Monitor N follows Windows' EnumDisplayMonitors order (the same as AutoHotkey's numbering). It's matched to OBS's `monitor_id` list by the `WxH @ X,Y` part of the label, in physical pixels (the label text itself is translated).
+- **Background blur:** Background Removal 1.4.1 (`plugins/obs-backgroundremoval.plugin`). 1.5.0 is a broken pre-release: its model won't load. The filter "Background Blur" on `Webcam` is created **disabled**: even every 3rd frame on CoreML it dropped 6–10% of frames while recording on an M3 MacBook Air. It is person/not-person only, with no depth. Use macOS Portrait mode (Control Center → Video Effects) instead. On Windows the filter uses `useGPU: "cpu"`: 1.4.1 has no DirectML, and CUDA needs NVIDIA's toolkit. Windows Studio Effects (Copilot+ PCs) is the lighter option there.
 - **Crash warning:** calling `GetInputPropertiesListPropertyItems` on `screen_capture` crashed OBS 33.0.3. Get display UUIDs from CoreGraphics instead (ColorSync's `CGDisplayCreateUUIDFromDisplayID`).
 
 ## The control surface: obs-websocket v5 (built in since OBS 28)
@@ -120,7 +136,7 @@ Advanced Scene Switcher (rule/macro engine: switch on window, time, audio level,
 - `GetSourceScreenshot` is the way for Claude to visually verify a layout after changing it. Request `imageFormat: "png"`, and set `imageWidth` around 960 to keep the payload small.
 
 ## Working conventions for Claude here
-- Before acting, confirm OBS is running (`pgrep -x OBS`) and the WebSocket server is reachable (`nc -z localhost 4455`). If it isn't, ask the user to enable it. Don't edit `config.json` while OBS is live.
+- Before acting, confirm OBS is running (`pgrep -x OBS` on macOS, `Get-Process obs64` on Windows) and the WebSocket server is reachable (`nc -z localhost 4455`, or `Test-NetConnection localhost -Port 4455`). If it isn't, ask the user to enable it. Don't edit `config.json` while OBS is live.
 - **Ask first** before StartStream, or any change to stream service settings or keys: it goes public. Recording, scene switching and layout edits are fine without asking.
 - Read state before changing it (GetSceneList / GetSceneItemList / GetInputSettings). Names are case-sensitive and unique across all sources.
 - Prefer live API changes over editing scene JSON. If a structural rebuild is needed, back up `basic/scenes/<name>.json` first (OBS keeps only one `.bak`).
